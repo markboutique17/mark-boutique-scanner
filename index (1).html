@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>MARK BOUTIQUE · Escáner</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#111;color:#fff;font-family:Arial,sans-serif}
+header{padding:18px 16px;text-align:center;background:#171717;font-weight:700;letter-spacing:.08em}
+main{max-width:620px;margin:auto;padding:16px}
+#status{font-size:14px;text-align:center;color:#ddd;min-height:40px;margin:8px 0 14px}
+.camera{position:relative;background:#000;border-radius:16px;overflow:hidden;aspect-ratio:3/4;max-height:68vh}
+video{width:100%;height:100%;object-fit:cover}
+.frame{position:absolute;left:8%;right:8%;top:42%;height:18%;border:3px solid #e83e78;border-radius:10px;box-shadow:0 0 0 999px #0005;pointer-events:none}
+.frame:after{content:"";position:absolute;left:0;right:0;top:50%;border-top:1px solid #fff9}
+.hint{text-align:center;color:#ccc;font-size:13px;margin:12px 0}
+button{width:100%;padding:14px;border:0;border-radius:10px;background:#e83e78;color:white;font-size:16px;font-weight:700;margin:6px 0}
+button.secondary{background:#333}
+input{width:100%;padding:13px;border-radius:10px;border:1px solid #777;background:#222;color:white;margin-top:10px}
+</style>
+</head>
+<body>
+<header>MARK BOUTIQUE · ESCÁNER</header>
+<main>
+<div id="status">Solicitando acceso a la cámara…</div>
+<div class="camera"><video id="video" muted playsinline></video><div class="frame"></div></div>
+<div class="hint">Centra el código de barras dentro del rectángulo. La lectura es automática.</div>
+<button id="start">Activar cámara</button>
+<button id="switch" class="secondary">Cambiar cámara</button>
+<input id="manual" placeholder="También puedes escribir el código y enviarlo">
+<button id="send" class="secondary">Enviar código</button>
+</main>
+<script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
+<script>
+(function(){
+ const video=document.getElementById('video'), status=document.getElementById('status');
+ let reader=null, selectedDevice=null, devices=[], busy=false;
+ function say(t){status.textContent=t}
+ function sendCode(code){
+   if(!code || busy)return; busy=true;
+   say('Código leído: '+code);
+   if(window.opener && !window.opener.closed){
+     window.opener.postMessage({type:'MARK_BOUTIQUE_BARCODE',code:String(code)},'*');
+     setTimeout(()=>window.close(),500);
+   }else{
+     document.getElementById('manual').value=code;
+     say('Código leído. Puedes copiarlo o abrir el escáner desde MARK BOUTIQUE.');
+     busy=false;
+   }
+ }
+ async function start(){
+   try{
+     if(!window.isSecureContext){say('Se necesita una conexión HTTPS segura.');return;}
+     if(!window.ZXing){say('No se pudo cargar el lector. Revisa tu conexión a internet.');return;}
+     if(reader){try{reader.reset()}catch(e){}}
+     reader=new ZXing.BrowserMultiFormatReader();
+     devices=await reader.listVideoInputDevices();
+     if(!devices.length){say('No se encontró una cámara disponible.');return;}
+     let device=selectedDevice || (devices.find(d=>/back|rear|environment|trasera/i.test(d.label))||devices[devices.length-1]).deviceId;
+     say('Apunta al código de barras. Esperando lectura…');
+     await reader.decodeFromVideoDevice(device,video,(result,err)=>{
+       if(result)sendCode(result.getText());
+     });
+   }catch(e){say('No se pudo iniciar la cámara: '+(e.message||e));}
+ }
+ document.getElementById('start').onclick=()=>{busy=false;start()};
+ document.getElementById('switch').onclick=()=>{
+   if(!devices.length){start();return}
+   const i=devices.findIndex(d=>d.deviceId===selectedDevice);
+   selectedDevice=devices[(i+1)%devices.length].deviceId;
+   busy=false;start();
+ };
+ document.getElementById('send').onclick=()=>sendCode(document.getElementById('manual').value.trim());
+ start();
+})();
+</script>
+</body>
+</html>
