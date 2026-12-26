@@ -5,73 +5,214 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>MARK BOUTIQUE · Escáner</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#111;color:#fff;font-family:Arial,sans-serif}
+*{box-sizing:border-box}
+body{margin:0;background:#111;color:#fff;font-family:Arial,sans-serif}
 header{padding:18px 16px;text-align:center;background:#171717;font-weight:700;letter-spacing:.08em}
 main{max-width:620px;margin:auto;padding:16px}
-#status{font-size:14px;text-align:center;color:#ddd;min-height:40px;margin:8px 0 14px}
+#status{font-size:14px;text-align:center;color:#ddd;min-height:42px;margin:8px 0 14px}
 .camera{position:relative;background:#000;border-radius:16px;overflow:hidden;aspect-ratio:3/4;max-height:68vh}
 video{width:100%;height:100%;object-fit:cover}
-.frame{position:absolute;left:8%;right:8%;top:42%;height:18%;border:3px solid #e83e78;border-radius:10px;box-shadow:0 0 0 999px #0005;pointer-events:none}
+.frame{position:absolute;left:8%;right:8%;top:42%;height:18%;border:3px solid #e83e78;border-radius:10px;box-shadow:0 0 0 999px #0007;pointer-events:none}
 .frame:after{content:"";position:absolute;left:0;right:0;top:50%;border-top:1px solid #fff9}
-.hint{text-align:center;color:#ccc;font-size:13px;margin:12px 0}
+.hint{text-align:center;color:#ccc;font-size:13px;line-height:1.45;margin:12px 0}
 button{width:100%;padding:14px;border:0;border-radius:10px;background:#e83e78;color:white;font-size:16px;font-weight:700;margin:6px 0}
 button.secondary{background:#333}
 input{width:100%;padding:13px;border-radius:10px;border:1px solid #777;background:#222;color:white;margin-top:10px}
+.small{font-size:12px;color:#aaa;text-align:center;margin-top:8px}
 </style>
 </head>
 <body>
 <header>MARK BOUTIQUE · ESCÁNER</header>
 <main>
-<div id="status">Solicitando acceso a la cámara…</div>
-<div class="camera"><video id="video" muted playsinline></video><div class="frame"></div></div>
-<div class="hint">Centra el código de barras dentro del rectángulo. La lectura es automática.</div>
+<div id="status">Preparando cámara…</div>
+<div class="camera" id="camera">
+  <video id="video" muted playsinline autoplay></video>
+  <div class="frame" id="frame"></div>
+</div>
+<div class="hint">Coloca el código de barras dentro del rectángulo.<br>Solo se lee Code 128 y únicamente dentro de esta área.</div>
 <button id="start">Activar cámara</button>
 <button id="switch" class="secondary">Cambiar cámara</button>
-<input id="manual" placeholder="También puedes escribir el código y enviarlo">
+<input id="manual" placeholder="Escribir código manualmente (MB000001)">
 <button id="send" class="secondary">Enviar código</button>
+<div class="small">Lector MARK BOUTIQUE · Formato permitido: MB + 6 dígitos</div>
 </main>
+
 <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
 <script>
 (function(){
- const video=document.getElementById('video'), status=document.getElementById('status');
- let reader=null, selectedDevice=null, devices=[], busy=false;
- function say(t){status.textContent=t}
- function sendCode(code){
-   if(!code || busy)return; busy=true;
-   say('Código leído: '+code);
-   if(window.opener && !window.opener.closed){
-     window.opener.postMessage({type:'MARK_BOUTIQUE_BARCODE',code:String(code)},'*');
-     setTimeout(()=>window.close(),500);
-   }else{
-     document.getElementById('manual').value=code;
-     say('Código leído. Puedes copiarlo o abrir el escáner desde MARK BOUTIQUE.');
-     busy=false;
-   }
- }
- async function start(){
-   try{
-     if(!window.isSecureContext){say('Se necesita una conexión HTTPS segura.');return;}
-     if(!window.ZXing){say('No se pudo cargar el lector. Revisa tu conexión a internet.');return;}
-     if(reader){try{reader.reset()}catch(e){}}
-     reader=new ZXing.BrowserMultiFormatReader();
-     devices=await reader.listVideoInputDevices();
-     if(!devices.length){say('No se encontró una cámara disponible.');return;}
-     let device=selectedDevice || (devices.find(d=>/back|rear|environment|trasera/i.test(d.label))||devices[devices.length-1]).deviceId;
-     say('Apunta al código de barras. Esperando lectura…');
-     await reader.decodeFromVideoDevice(device,video,(result,err)=>{
-       if(result)sendCode(result.getText());
-     });
-   }catch(e){say('No se pudo iniciar la cámara: '+(e.message||e));}
- }
- document.getElementById('start').onclick=()=>{busy=false;start()};
- document.getElementById('switch').onclick=()=>{
-   if(!devices.length){start();return}
-   const i=devices.findIndex(d=>d.deviceId===selectedDevice);
-   selectedDevice=devices[(i+1)%devices.length].deviceId;
-   busy=false;start();
- };
- document.getElementById('send').onclick=()=>sendCode(document.getElementById('manual').value.trim());
- start();
+  const video = document.getElementById('video');
+  const cameraBox = document.getElementById('camera');
+  const frame = document.getElementById('frame');
+  const status = document.getElementById('status');
+  const manual = document.getElementById('manual');
+
+  let reader = null;
+  let stream = null;
+  let devices = [];
+  let selectedDevice = null;
+  let rafId = null;
+  let lastAttempt = 0;
+  let busy = false;
+  let cropCanvas = document.createElement('canvas');
+  let cropContext = cropCanvas.getContext('2d', {willReadFrequently:true});
+
+  function say(message){ status.textContent = message; }
+
+  function stopCamera(){
+    if (rafId) cancelAnimationFrame(rafId);
+    rafId = null;
+    if (stream) stream.getTracks().forEach(track => track.stop());
+    stream = null;
+    video.srcObject = null;
+  }
+
+  function validStoreCode(value){
+    return /^MB\d{6}$/.test(String(value || '').trim().toUpperCase());
+  }
+
+  function sendCode(value){
+    const code = String(value || '').trim().toUpperCase();
+    if (!validStoreCode(code)){
+      say('Código no válido. MARK BOUTIQUE utiliza MB seguido de 6 dígitos.');
+      return;
+    }
+    if (busy) return;
+    busy = true;
+    say('Código leído: ' + code);
+    if (window.opener && !window.opener.closed){
+      window.opener.postMessage({type:'MARK_BOUTIQUE_BARCODE', code:code}, '*');
+      setTimeout(function(){ window.close(); }, 450);
+    } else {
+      manual.value = code;
+      say('Código correcto. Puedes copiarlo o abrir el escáner desde MARK BOUTIQUE.');
+      busy = false;
+    }
+  }
+
+  function getCropRect(){
+    const videoRect = video.getBoundingClientRect();
+    const boxRect = cameraBox.getBoundingClientRect();
+    const frameRect = frame.getBoundingClientRect();
+    const vw = video.videoWidth, vh = video.videoHeight;
+    if (!vw || !vh) return null;
+
+    // Reproduce el recorte de object-fit: cover para que el área analizada
+    // coincida exactamente con el rectángulo visible en pantalla.
+    const scale = Math.max(videoRect.width / vw, videoRect.height / vh);
+    const renderedW = vw * scale;
+    const renderedH = vh * scale;
+    const offsetX = (renderedW - videoRect.width) / 2;
+    const offsetY = (renderedH - videoRect.height) / 2;
+
+    const leftInVideo = (frameRect.left - videoRect.left + offsetX) / scale;
+    const topInVideo = (frameRect.top - videoRect.top + offsetY) / scale;
+    const widthInVideo = frameRect.width / scale;
+    const heightInVideo = frameRect.height / scale;
+
+    const sx = Math.max(0, Math.floor(leftInVideo));
+    const sy = Math.max(0, Math.floor(topInVideo));
+    const sw = Math.min(vw - sx, Math.ceil(widthInVideo));
+    const sh = Math.min(vh - sy, Math.ceil(heightInVideo));
+    if (sw < 2 || sh < 2) return null;
+    return {sx, sy, sw, sh};
+  }
+
+  function scanFrame(timestamp){
+    if (!stream || busy) return;
+    if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && timestamp - lastAttempt > 180){
+      lastAttempt = timestamp;
+      const crop = getCropRect();
+      if (crop){
+        // El decodificador recibe SOLO los píxeles del rectángulo central.
+        cropCanvas.width = crop.sw;
+        cropCanvas.height = crop.sh;
+        cropContext.drawImage(video, crop.sx, crop.sy, crop.sw, crop.sh,
+                              0, 0, cropCanvas.width, cropCanvas.height);
+        try{
+          const result = reader.decodeFromCanvas(cropCanvas);
+          if (result){
+            const format = result.getBarcodeFormat();
+            const text = result.getText();
+            if (format === ZXing.BarcodeFormat.CODE_128 && validStoreCode(text)){
+              sendCode(text);
+              return;
+            }
+          }
+        }catch(error){
+          // NotFoundException es normal mientras no haya un código dentro del marco.
+          if (!(error instanceof ZXing.NotFoundException) &&
+              !(error instanceof ZXing.ChecksumException) &&
+              !(error instanceof ZXing.FormatException)){
+            console.warn('Error de lectura:', error);
+          }
+        }
+      }
+    }
+    rafId = requestAnimationFrame(scanFrame);
+  }
+
+  async function loadDevices(){
+    try{
+      devices = await ZXing.BrowserCodeReader.listVideoInputDevices();
+    }catch(e){ devices = []; }
+  }
+
+  async function start(){
+    stopCamera();
+    busy = false;
+    if (!window.isSecureContext){
+      say('Se necesita una conexión HTTPS segura para usar la cámara.');
+      return;
+    }
+    if (!window.ZXing || !ZXing.BrowserMultiFormatReader ||
+        !ZXing.DecodeHintType || !ZXing.BarcodeFormat){
+      say('No se pudo cargar el lector. Revisa tu conexión a internet.');
+      return;
+    }
+    try{
+      const hints = new Map();
+      hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.CODE_128]);
+      hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
+      reader = new ZXing.BrowserMultiFormatReader(hints, 180);
+
+      await loadDevices();
+      let deviceId = selectedDevice;
+      if (!deviceId && devices.length){
+        const rear = devices.find(d => /back|rear|environment|trasera|posterior/i.test(d.label));
+        deviceId = rear ? rear.deviceId : devices[devices.length - 1].deviceId;
+      }
+      selectedDevice = deviceId || null;
+
+      const constraints = {
+        audio:false,
+        video: deviceId
+          ? {deviceId:{exact:deviceId}, width:{ideal:1920}, height:{ideal:1080}}
+          : {facingMode:{ideal:'environment'}, width:{ideal:1920}, height:{ideal:1080}}
+      };
+      stream = await navigator.mediaDevices.getUserMedia(constraints);
+      video.srcObject = stream;
+      await video.play();
+      say('Escaneando solo Code 128 dentro del rectángulo…');
+      rafId = requestAnimationFrame(scanFrame);
+    }catch(error){
+      stopCamera();
+      say('No se pudo iniciar la cámara: ' + (error.message || error));
+    }
+  }
+
+  document.getElementById('start').addEventListener('click', start);
+  document.getElementById('switch').addEventListener('click', async function(){
+    if (!devices.length) await loadDevices();
+    if (!devices.length){ say('No se encontraron otras cámaras.'); return; }
+    const current = devices.findIndex(d => d.deviceId === selectedDevice);
+    selectedDevice = devices[(current + 1) % devices.length].deviceId;
+    start();
+  });
+  document.getElementById('send').addEventListener('click', function(){
+    sendCode(manual.value);
+  });
+  window.addEventListener('pagehide', stopCamera);
+  start();
 })();
 </script>
 </body>
