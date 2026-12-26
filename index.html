@@ -34,7 +34,7 @@ input{width:100%;padding:13px;border-radius:10px;border:1px solid #777;backgroun
 <button id="switch" class="secondary">Cambiar cámara</button>
 <input id="manual" placeholder="Escribir código manualmente (MB000001)">
 <button id="send" class="secondary">Enviar código</button>
-<div class="small">Lector MARK BOUTIQUE · Formato permitido: MB + 6 dígitos</div>
+<div class="small">Diagnóstico MARK BOUTIQUE · Debe mostrar el texto leído y el formato detectado</div>
 </main>
 
 <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
@@ -136,9 +136,16 @@ input{width:100%;padding:13px;border-radius:10px;border:1px solid #777;backgroun
           if (result){
             const format = result.getBarcodeFormat();
             const text = result.getText();
+            const formatName = (ZXing.BarcodeFormat && ZXing.BarcodeFormat[format]) || String(format);
+            say('Detectado: ' + text + ' · Formato: ' + formatName);
             if (format === ZXing.BarcodeFormat.CODE_128 && validStoreCode(text)){
               sendCode(text);
               return;
+            }
+            if (validStoreCode(text)){
+              say('Código encontrado (' + formatName + '), pero el formato reportado no es Code 128.');
+            } else {
+              say('Lectura: "' + text + '" (' + formatName + '). No coincide con MB + 6 dígitos.');
             }
           }
         }catch(error){
@@ -147,6 +154,7 @@ input{width:100%;padding:13px;border-radius:10px;border:1px solid #777;backgroun
               !(error instanceof ZXing.ChecksumException) &&
               !(error instanceof ZXing.FormatException)){
             console.warn('Error de lectura:', error);
+            say('Error del lector: ' + (error.message || error));
           }
         }
       }
