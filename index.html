@@ -12,7 +12,7 @@ main{max-width:620px;margin:auto;padding:16px}
 #status{font-size:14px;text-align:center;color:#ddd;min-height:42px;margin:8px 0 14px}
 .camera{position:relative;background:#000;border-radius:16px;overflow:hidden;aspect-ratio:3/4;max-height:68vh}
 video{width:100%;height:100%;object-fit:cover}
-.frame{position:absolute;left:8%;right:8%;top:42%;height:18%;border:3px solid #e83e78;border-radius:10px;box-shadow:0 0 0 999px #0007;pointer-events:none}
+.frame{position:absolute;left:4%;right:4%;top:35%;height:30%;border:3px solid #e83e78;border-radius:10px;box-shadow:0 0 0 999px #0007;pointer-events:none}
 .frame:after{content:"";position:absolute;left:0;right:0;top:50%;border-top:1px solid #fff9}
 .hint{text-align:center;color:#ccc;font-size:13px;line-height:1.45;margin:12px 0}
 button{width:100%;padding:14px;border:0;border-radius:10px;background:#e83e78;color:white;font-size:16px;font-weight:700;margin:6px 0}
@@ -29,7 +29,7 @@ input{width:100%;padding:13px;border-radius:10px;border:1px solid #777;backgroun
   <video id="video" muted playsinline autoplay></video>
   <div class="frame" id="frame"></div>
 </div>
-<div class="hint">Coloca el código de barras dentro del rectángulo.<br>Solo se lee Code 128 y únicamente dentro de esta área.</div>
+<div class="hint">Acerca el código hasta que ocupe buena parte del rectángulo.<br>Solo se lee Code 128 dentro de esta área.</div>
 <button id="start">Activar cámara</button>
 <button id="switch" class="secondary">Cambiar cámara</button>
 <input id="manual" placeholder="Escribir código manualmente (MB000001)">
@@ -124,8 +124,11 @@ input{width:100%;padding:13px;border-radius:10px;border:1px solid #777;backgroun
       const crop = getCropRect();
       if (crop){
         // El decodificador recibe SOLO los píxeles del rectángulo central.
-        cropCanvas.width = crop.sw;
-        cropCanvas.height = crop.sh;
+        // Ampliar el recorte mejora la lectura de barras estrechas en móviles.
+        const upscale = 2;
+        cropCanvas.width = crop.sw * upscale;
+        cropCanvas.height = crop.sh * upscale;
+        cropContext.imageSmoothingEnabled = false;
         cropContext.drawImage(video, crop.sx, crop.sy, crop.sw, crop.sh,
                               0, 0, cropCanvas.width, cropCanvas.height);
         try{
@@ -192,7 +195,7 @@ input{width:100%;padding:13px;border-radius:10px;border:1px solid #777;backgroun
       stream = await navigator.mediaDevices.getUserMedia(constraints);
       video.srcObject = stream;
       await video.play();
-      say('Escaneando solo Code 128 dentro del rectángulo…');
+      say('Escaneando Code 128. Acerca el código y mantenlo quieto dentro del marco…');
       rafId = requestAnimationFrame(scanFrame);
     }catch(error){
       stopCamera();
