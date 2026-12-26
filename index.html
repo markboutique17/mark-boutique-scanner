@@ -5,8 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>MARK BOUTIQUE · Escáner</title>
 <style>
-*{box-sizing:border-box}
-body{margin:0;background:#111;color:#fff;font-family:Arial,sans-serif}
+*{box-sizing:border-box}body{margin:0;background:#111;color:#fff;font-family:Arial,sans-serif}
 header{padding:18px 16px;text-align:center;background:#171717;font-weight:700;letter-spacing:.08em}
 main{max-width:620px;margin:auto;padding:16px}
 #status{font-size:14px;text-align:center;color:#ddd;min-height:40px;margin:8px 0 14px}
@@ -25,7 +24,7 @@ input{width:100%;padding:13px;border-radius:10px;border:1px solid #777;backgroun
 <main>
 <div id="status">Solicitando acceso a la cámara…</div>
 <div class="camera"><video id="video" muted playsinline></video><div class="frame"></div></div>
-<div class="hint">Centra el código de barras dentro del rectángulo. Solo se aceptan códigos Code 128; los QR se ignoran.</div>
+<div class="hint">Centra el código de barras dentro del rectángulo. La lectura es automática.</div>
 <button id="start">Activar cámara</button>
 <button id="switch" class="secondary">Cambiar cámara</button>
 <input id="manual" placeholder="También puedes escribir el código y enviarlo">
@@ -34,15 +33,11 @@ input{width:100%;padding:13px;border-radius:10px;border:1px solid #777;backgroun
 <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
 <script>
 (function(){
- const video=document.getElementById('video');
- const status=document.getElementById('status');
+ const video=document.getElementById('video'), status=document.getElementById('status');
  let reader=null, selectedDevice=null, devices=[], busy=false;
-
  function say(t){status.textContent=t}
-
  function sendCode(code){
-   if(!code || busy)return;
-   busy=true;
+   if(!code || busy)return; busy=true;
    say('Código leído: '+code);
    if(window.opener && !window.opener.closed){
      window.opener.postMessage({type:'MARK_BOUTIQUE_BARCODE',code:String(code)},'*');
@@ -53,50 +48,27 @@ input{width:100%;padding:13px;border-radius:10px;border:1px solid #777;backgroun
      busy=false;
    }
  }
-
  async function start(){
    try{
      if(!window.isSecureContext){say('Se necesita una conexión HTTPS segura.');return;}
      if(!window.ZXing){say('No se pudo cargar el lector. Revisa tu conexión a internet.');return;}
-
      if(reader){try{reader.reset()}catch(e){}}
-
-     // Mantiene el método original de lectura de video, pero limita el
-     // decodificador a Code 128 para que ignore los códigos QR.
-     const hints = new Map();
-     hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS,[ZXing.BarcodeFormat.CODE_128]);
-     hints.set(ZXing.DecodeHintType.TRY_HARDER,true);
-     reader=new ZXing.BrowserMultiFormatReader(hints);
-
+     reader=new ZXing.BrowserMultiFormatReader();
      devices=await reader.listVideoInputDevices();
      if(!devices.length){say('No se encontró una cámara disponible.');return;}
-
-     let device=selectedDevice ||
-       (devices.find(d=>/back|rear|environment|trasera/i.test(d.label))||devices[devices.length-1]).deviceId;
-     selectedDevice=device;
-
-     say('Apunta al código de barras. Buscando únicamente Code 128…');
+     let device=selectedDevice || (devices.find(d=>/back|rear|environment|trasera/i.test(d.label))||devices[devices.length-1]).deviceId;
+     say('Apunta al código de barras. Esperando lectura…');
      await reader.decodeFromVideoDevice(device,video,(result,err)=>{
-       if(result){
-         const format = result.getBarcodeFormat
-           ? result.getBarcodeFormat()
-           : 'Code 128';
-         say('Formato detectado: '+format);
-         sendCode(result.getText());
-       }
+       if(result)sendCode(result.getText());
      });
-   }catch(e){
-     say('No se pudo iniciar la cámara: '+(e.message||e));
-   }
+   }catch(e){say('No se pudo iniciar la cámara: '+(e.message||e));}
  }
-
  document.getElementById('start').onclick=()=>{busy=false;start()};
  document.getElementById('switch').onclick=()=>{
-   if(!devices.length){start();return;}
+   if(!devices.length){start();return}
    const i=devices.findIndex(d=>d.deviceId===selectedDevice);
    selectedDevice=devices[(i+1)%devices.length].deviceId;
-   busy=false;
-   start();
+   busy=false;start();
  };
  document.getElementById('send').onclick=()=>sendCode(document.getElementById('manual').value.trim());
  start();
