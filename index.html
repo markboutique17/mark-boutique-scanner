@@ -23,8 +23,8 @@ input{width:100%;padding:13px;border-radius:10px;border:1px solid #777;backgroun
 <header>MARK BOUTIQUE · ESCÁNER</header>
 <main>
 <div id="status">Solicitando acceso a la cámara…</div>
-<div class="camera"><video id="video" muted playsinline></video><div class="frame"></div></div>
-<div class="hint">Centra el código de barras dentro del rectángulo. La lectura es automática.</div>
+<div class="camera" id="camera"><video id="video" muted playsinline></video><div class="frame" id="frame"></div></div>
+<div class="hint">Centra el código de barras dentro del rectángulo. Solo se analiza esa zona.</div>
 <button id="start">Activar cámara</button>
 <button id="switch" class="secondary">Cambiar cámara</button>
 <input id="manual" placeholder="También puedes escribir el código y enviarlo">
@@ -33,45 +33,58 @@ input{width:100%;padding:13px;border-radius:10px;border:1px solid #777;backgroun
 <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
 <script>
 (function(){
- const video=document.getElementById('video'), status=document.getElementById('status');
- let reader=null, selectedDevice=null, devices=[], busy=false;
+ const video=document.getElementById('video'),status=document.getElementById('status');
+ const camera=document.getElementById('camera'),frame=document.getElementById('frame');
+ let stream=null,devices=[],selectedDevice=null,scanTimer=null,busy=false,reader=null;
+ const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d',{willReadFrequently:true});
  function say(t){status.textContent=t}
- function sendCode(code){
-   if(!code || busy)return; busy=true;
-   say('Código leído: '+code);
-   if(window.opener && !window.opener.closed){
-     window.opener.postMessage({type:'MARK_BOUTIQUE_BARCODE',code:String(code)},'*');
-     setTimeout(()=>window.close(),500);
-   }else{
-     document.getElementById('manual').value=code;
-     say('Código leído. Puedes copiarlo o abrir el escáner desde MARK BOUTIQUE.');
-     busy=false;
-   }
+ function stop(){if(scanTimer){clearInterval(scanTimer);scanTimer=null}if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}video.srcObject=null}
+ function sendCode(code){if(!code||busy)return;busy=true;say('Código leído: '+code);if(window.opener&&!window.opener.closed){window.opener.postMessage({type:'MARK_BOUTIQUE_BARCODE',code:String(code)},'*');setTimeout(()=>window.close(),500)}else{document.getElementById('manual').value=code;say('Código leído. Puedes copiarlo o abrir el escáner desde MARK BOUTIQUE.');busy=false}}
+ function cropAndDecode(){
+  if(busy||!stream||video.readyState<2||!video.videoWidth)return;
+  const cw=camera.clientWidth,ch=camera.clientHeight,vw=video.videoWidth,vh=video.videoHeight;
+  // Equivalente exacto a object-fit:cover: calcula qué parte de la imagen fuente se ve.
+  const scale=Math.max(cw/vw,ch/vh),shownW=vw*scale,shownH=vh*scale;
+  const offX=(cw-shownW)/2,offY=(ch-shownH)/2;
+  const r=frame.getBoundingClientRect(),cr=camera.getBoundingClientRect();
+  const fx=r.left-cr.left,fy=r.top-cr.top,fw=r.width,fh=r.height;
+  let sx=(fx-offX)/scale,sy=(fy-offY)/scale,sw=fw/scale,sh=fh/scale;
+  sx=Math.max(0,Math.floor(sx));sy=Math.max(0,Math.floor(sy));
+  sw=Math.min(vw-sx,Math.ceil(sw));sh=Math.min(vh-sy,Math.ceil(sh));
+  if(sw<2||sh<2)return;
+  // Se procesa el recorte a resolución nativa; no se analiza el resto del vídeo.
+  canvas.width=sw;canvas.height=sh;
+  ctx.drawImage(video,sx,sy,sw,sh,0,0,sw,sh);
+  try{
+   const image=ctx.getImageData(0,0,sw,sh);
+   const luminance=new ZXing.RGBLuminanceSource(image.data,sw,sh);
+   const bitmap=new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(luminance));
+   const result=reader.decode(bitmap);
+   if(result)sendCode(result.getText());
+  }catch(e){/* NotFoundException es normal mientras no haya un código dentro del marco. */}
  }
  async function start(){
-   try{
-     if(!window.isSecureContext){say('Se necesita una conexión HTTPS segura.');return;}
-     if(!window.ZXing){say('No se pudo cargar el lector. Revisa tu conexión a internet.');return;}
-     if(reader){try{reader.reset()}catch(e){}}
-     reader=new ZXing.BrowserMultiFormatReader();
-     devices=await reader.listVideoInputDevices();
-     if(!devices.length){say('No se encontró una cámara disponible.');return;}
-     let device=selectedDevice || (devices.find(d=>/back|rear|environment|trasera/i.test(d.label))||devices[devices.length-1]).deviceId;
-     say('Apunta al código de barras. Esperando lectura…');
-     await reader.decodeFromVideoDevice(device,video,(result,err)=>{
-       if(result)sendCode(result.getText());
-     });
-   }catch(e){say('No se pudo iniciar la cámara: '+(e.message||e));}
+  try{
+   stop();busy=false;
+   if(!window.isSecureContext){say('Se necesita una conexión HTTPS segura.');return}
+   if(!window.ZXing){say('No se pudo cargar el lector. Revisa tu conexión a internet.');return}
+   say('Solicitando cámara posterior…');
+   const constraints=selectedDevice?{audio:false,video:{deviceId:{exact:selectedDevice}}}:{audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}}};
+   stream=await navigator.mediaDevices.getUserMedia(constraints);
+   video.srcObject=stream;await video.play();
+   devices=await navigator.mediaDevices.enumerateDevices();devices=devices.filter(d=>d.kind==='videoinput');
+   if(!selectedDevice){const track=stream.getVideoTracks()[0];const settings=track.getSettings();selectedDevice=settings.deviceId||null}
+   reader=new ZXing.MultiFormatReader();
+   const hints=new Map();hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS,[ZXing.BarcodeFormat.CODE_128,ZXing.BarcodeFormat.EAN_13,ZXing.BarcodeFormat.EAN_8,ZXing.BarcodeFormat.UPC_A,ZXing.BarcodeFormat.UPC_E]);
+   hints.set(ZXing.DecodeHintType.TRY_HARDER,true);reader.setHints(hints);
+   say('Apunta al código dentro del rectángulo. Esperando lectura…');
+   scanTimer=setInterval(cropAndDecode,180);
+  }catch(e){stop();say('No se pudo iniciar la cámara: '+(e.message||e))}
  }
- document.getElementById('start').onclick=()=>{busy=false;start()};
- document.getElementById('switch').onclick=()=>{
-   if(!devices.length){start();return}
-   const i=devices.findIndex(d=>d.deviceId===selectedDevice);
-   selectedDevice=devices[(i+1)%devices.length].deviceId;
-   busy=false;start();
- };
+ document.getElementById('start').onclick=()=>{selectedDevice=null;start()};
+ document.getElementById('switch').onclick=()=>{if(!devices.length){start();return}const i=devices.findIndex(d=>d.deviceId===selectedDevice);selectedDevice=devices[(i+1)%devices.length].deviceId;start()};
  document.getElementById('send').onclick=()=>sendCode(document.getElementById('manual').value.trim());
- start();
+ window.addEventListener('pagehide',stop);start();
 })();
 </script>
 </body>
