@@ -23,8 +23,8 @@ input{width:100%;padding:13px;border-radius:10px;border:1px solid #777;backgroun
 <header>MARK BOUTIQUE · ESCÁNER</header>
 <main>
 <div id="status">Solicitando acceso a la cámara…</div>
-<div class="camera"><video id="video" muted playsinline></video><div class="frame"></div></div>
-<div class="hint">Centra el código de barras dentro del rectángulo. La lectura es automática.</div>
+<div class="camera" id="camera"><video id="video" muted playsinline></video><div class="frame" id="frame"></div></div>
+<div class="hint">Centra el código de barras dentro del rectángulo. La lectura es automática y solo se analiza esa zona.</div>
 <button id="start">Activar cámara</button>
 <button id="switch" class="secondary">Cambiar cámara</button>
 <input id="manual" placeholder="También puedes escribir el código y enviarlo">
@@ -34,10 +34,18 @@ input{width:100%;padding:13px;border-radius:10px;border:1px solid #777;backgroun
 <script>
 (function(){
  const video=document.getElementById('video'), status=document.getElementById('status');
- let reader=null, selectedDevice=null, devices=[], busy=false;
+ const camera=document.getElementById('camera'), frame=document.getElementById('frame');
+ let reader=null, selectedDevice=null, devices=[], busy=false, stream=null, raf=0, lastDecode=0;
+ const canvas=document.createElement('canvas');
+ const ctx=canvas.getContext('2d',{willReadFrequently:true});
  function say(t){status.textContent=t}
+ function stopCamera(){
+   if(raf)cancelAnimationFrame(raf); raf=0;
+   if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;}
+   video.srcObject=null;
+ }
  function sendCode(code){
-   if(!code || busy)return; busy=true;
+   if(!code || busy)return; busy=true; stopCamera();
    say('Código leído: '+code);
    if(window.opener && !window.opener.closed){
      window.opener.postMessage({type:'MARK_BOUTIQUE_BARCODE',code:String(code)},'*');
@@ -48,30 +56,67 @@ input{width:100%;padding:13px;border-radius:10px;border:1px solid #777;backgroun
      busy=false;
    }
  }
+ function cropRect(){
+   const cw=camera.clientWidth,ch=camera.clientHeight,vw=video.videoWidth,vh=video.videoHeight;
+   if(!cw||!ch||!vw||!vh)return null;
+   // Reproduce object-fit:cover para que el recorte coincida con lo que ve el usuario.
+   const scale=Math.max(cw/vw,ch/vh),rw=vw*scale,rh=vh*scale;
+   const ox=(cw-rw)/2,oy=(ch-rh)/2;
+   const left=cw*.08, top=ch*.42, width=cw*.84, height=ch*.18;
+   const sx=(left-ox)/scale, sy=(top-oy)/scale;
+   const sw=width/scale, sh=height/scale;
+   const x=Math.max(0,sx),y=Math.max(0,sy);
+   const right=Math.min(vw,sx+sw),bottom=Math.min(vh,sy+sh);
+   if(right<=x||bottom<=y)return null;
+   return {x,y,w:right-x,h:bottom-y};
+ }
+ function scanLoop(){
+   if(!stream||busy)return;
+   raf=requestAnimationFrame(scanLoop);
+   const now=performance.now(); if(now-lastDecode<140)return; lastDecode=now;
+   if(video.readyState<2)return;
+   const r=cropRect(); if(!r)return;
+   const outW=640,outH=Math.max(120,Math.round(outW*r.h/r.w));
+   if(canvas.width!==outW||canvas.height!==outH){canvas.width=outW;canvas.height=outH;}
+   try{
+     ctx.drawImage(video,r.x,r.y,r.w,r.h,0,0,outW,outH);
+     const result=reader.decodeFromCanvas(canvas);
+     if(result)sendCode(result.getText());
+   }catch(e){
+     // NotFoundException es normal mientras no haya un código dentro del rectángulo.
+     if(!(e instanceof ZXing.NotFoundException)){
+       if(e && /format|checksum| not found/i.test(e.message||''))return;
+     }
+   }
+ }
  async function start(){
    try{
+     stopCamera(); busy=false;
      if(!window.isSecureContext){say('Se necesita una conexión HTTPS segura.');return;}
      if(!window.ZXing){say('No se pudo cargar el lector. Revisa tu conexión a internet.');return;}
-     if(reader){try{reader.reset()}catch(e){}}
      reader=new ZXing.BrowserMultiFormatReader();
      devices=await reader.listVideoInputDevices();
      if(!devices.length){say('No se encontró una cámara disponible.');return;}
-     let device=selectedDevice || (devices.find(d=>/back|rear|environment|trasera/i.test(d.label))||devices[devices.length-1]).deviceId;
-     say('Apunta al código de barras. Esperando lectura…');
-     await reader.decodeFromVideoDevice(device,video,(result,err)=>{
-       if(result)sendCode(result.getText());
-     });
-   }catch(e){say('No se pudo iniciar la cámara: '+(e.message||e));}
+     const preferred=devices.find(d=>/back|rear|environment|trasera/i.test(d.label));
+     const device=selectedDevice||(preferred?preferred.deviceId:devices[devices.length-1].deviceId);
+     selectedDevice=device;
+     say('Apunta el código dentro del rectángulo. Solo se analiza esa zona…');
+     stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{deviceId:{exact:device},width:{ideal:1280},height:{ideal:720}}});
+     video.srcObject=stream;
+     await video.play();
+     lastDecode=0; scanLoop();
+   }catch(e){stopCamera();say('No se pudo iniciar la cámara: '+(e.message||e));}
  }
  document.getElementById('start').onclick=()=>{busy=false;start()};
  document.getElementById('switch').onclick=()=>{
-   if(!devices.length){start();return}
+   if(!devices.length){start();return;}
    const i=devices.findIndex(d=>d.deviceId===selectedDevice);
    selectedDevice=devices[(i+1)%devices.length].deviceId;
    busy=false;start();
  };
  document.getElementById('send').onclick=()=>sendCode(document.getElementById('manual').value.trim());
  start();
+ window.addEventListener('pagehide',stopCamera);
 })();
 </script>
 </body>
